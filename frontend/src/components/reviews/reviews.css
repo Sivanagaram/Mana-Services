@@ -1,0 +1,128 @@
+/* Ratings & Reviews styles. Prefix: .rv- (global classes come from index.css) */
+
+.rv-title {
+  font-size: 1.3rem;
+  margin: 0 0 12px;
+}
+
+/* ---------- Read-only stars ---------- */
+.rv-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  line-height: 1;
+}
+.rv-stars.rv-size-md { font-size: 1.4rem; }
+.rv-stars.rv-size-lg { font-size: 2rem; }
+
+.rv-star { color: #c9c9c9; }
+.rv-star.rv-full { color: #e8a200; }
+.rv-star.rv-half {
+  /* left half gold, right half grey */
+  background: linear-gradient(90deg, #e8a200 50%, #c9c9c9 50%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.rv-number {
+  margin-left: 8px;
+  font-weight: 700;
+  font-size: 0.8em;
+  color: var(--text, #222);
+}
+
+/* ---------- Input stars ---------- */
+.rv-stars-input {
+  margin: 8px 0 16px;
+  text-align: center;
+}
+.rv-star-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.rv-star-btn {
+  min-width: 52px;
+  min-height: 52px;
+  padding: 0;
+  border: 2px solid #ddd;
+  border-radius: var(--radius, 12px);
+  background: var(--card, #fff);
+  color: #c9c9c9;
+  font-size: 2rem;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.rv-stars-input.rv-size-lg .rv-star-btn {
+  min-width: 56px;
+  min-height: 56px;
+  font-size: 2.3rem;
+}
+.rv-star-btn.rv-on {
+  color: #e8a200;
+  border-color: #e8a200;
+  background: #fff8e1;
+}
+.rv-star-btn:focus-visible {
+  outline: 3px solid var(--primary, #1565c0);
+  outline-offset: 2px;
+}
+.rv-star-word {
+  margin-top: 8px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  min-height: 2.6em;
+}
+
+/* ---------- Form ---------- */
+.rv-form { margin-top: 16px; }
+.rv-textarea {
+  min-height: 96px;
+  resize: vertical;
+  font-family: inherit;
+}
+.rv-counter {
+  text-align: right;
+  font-size: 0.95rem;
+  margin-top: 4px;
+}
+
+/* ---------- List ---------- */
+.rv-list { margin-top: 16px; }
+.rv-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rv-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.rv-name { font-weight: 700; }
+.rv-date { font-size: 0.95rem; }
+.rv-comment {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rv-empty { font-size: 1.1rem; }
+
+@media (max-width: 360px) {
+  .rv-star-btn,
+  .rv-stars-input.rv-size-lg .rv-star-btn {
+    min-width: 48px;
+    min-height: 48px;
+    font-size: 1.9rem;
+  }
+  .rv-star-buttons { gap: 4px; }
+}

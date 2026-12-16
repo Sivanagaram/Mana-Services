@@ -1,0 +1,22 @@
+# Python
+backend/venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local data
+backend/mana.db
+backend/mana.db-*
+backend/uploads/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Secrets / local env
+.env
+.env.local
+.env.*.local
+
+# Vercel
+.vercel/
