@@ -1,8 +1,6 @@
 """Admin endpoints (HTTP Basic): approve/edit/delete workers, delete reviews."""
-import os
-import sqlite3
 from contextlib import closing
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel
@@ -10,8 +8,8 @@ from pydantic import BaseModel
 from app.admin_auth import require_admin
 from app.database import (
     MAX_ID,
-    UPLOAD_DIR,
     WORKER_SELECT,
+    IntegrityError,
     get_conn,
     hash_password,
     row_to_worker,
@@ -61,14 +59,14 @@ class PasswordChange(BaseModel):
     new_password: str
 
 
-def _fetch_worker(conn: sqlite3.Connection, worker_id: int) -> dict:
-    row = conn.execute(WORKER_SELECT + " WHERE w.id = ? GROUP BY w.id", (worker_id,)).fetchone()
+def _fetch_worker(conn: Any, worker_id: int) -> dict:
+    row = conn.execute(WORKER_SELECT + " WHERE w.id = ?", (worker_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=WORKER_NOT_FOUND)
     return row_to_worker(row)
 
 
-def _clean_updates(conn: sqlite3.Connection, fields: dict) -> dict:
+def _clean_updates(conn: Any, fields: dict) -> dict:
     """Validate each sent field with the registration helpers; returns column -> value."""
     clean: dict = {}
     if "name" in fields:
@@ -87,17 +85,6 @@ def _clean_updates(conn: sqlite3.Connection, fields: dict) -> dict:
             raise HTTPException(status_code=400, detail=BAD_STATUS)
         clean["approval_status"] = fields["approval_status"]
     return clean
-
-
-def _remove_photo(photo_path: str | None) -> None:
-    if not photo_path:
-        return
-    # basename() keeps the delete inside UPLOAD_DIR even if the stored value is odd.
-    file_path = os.path.join(UPLOAD_DIR, os.path.basename(photo_path))
-    try:
-        os.remove(file_path)
-    except OSError:
-        pass
 
 
 @router.post("/api/admin/check", summary="Check admin username and password")
@@ -128,7 +115,7 @@ def admin_list_workers(
     where, params = "", ()
     if status is not None:
         where, params = " WHERE w.approval_status = ?", (status,)
-    sql = WORKER_SELECT + where + " GROUP BY w.id" + ADMIN_ORDER
+    sql = WORKER_SELECT + where + ADMIN_ORDER
     with closing(get_conn()) as conn:
         rows = conn.execute(sql, params).fetchall()
     return [row_to_worker(row) for row in rows]
@@ -149,7 +136,8 @@ def admin_update_worker(body: WorkerUpdate, worker_id: int = Path(ge=1, le=MAX_I
                     f"UPDATE workers SET {assignments} WHERE id = ?",
                     (*clean.values(), worker_id),
                 )
-            except sqlite3.IntegrityError:
+            except IntegrityError:
+                conn.rollback()
                 raise HTTPException(status_code=409, detail=DUPLICATE_PHONE)
             conn.commit()
         return _fetch_worker(conn, worker_id)
@@ -158,12 +146,13 @@ def admin_update_worker(body: WorkerUpdate, worker_id: int = Path(ge=1, le=MAX_I
 @router.delete("/api/admin/workers/{worker_id}", status_code=204, summary="Delete a worker")
 def admin_delete_worker(worker_id: int = Path(ge=1, le=MAX_ID)) -> Response:
     with closing(get_conn()) as conn:
-        row = conn.execute("SELECT photo_path FROM workers WHERE id = ?", (worker_id,)).fetchone()
-        if row is None:
+        if conn.execute("SELECT 1 FROM workers WHERE id = ?", (worker_id,)).fetchone() is None:
             raise HTTPException(status_code=404, detail=WORKER_NOT_FOUND)
+        # Reviews and the photo are removed too (ON DELETE CASCADE); done by hand as well for safety.
+        conn.execute("DELETE FROM reviews WHERE worker_id = ?", (worker_id,))
+        conn.execute("DELETE FROM worker_photos WHERE worker_id = ?", (worker_id,))
         conn.execute("DELETE FROM workers WHERE id = ?", (worker_id,))
         conn.commit()
-    _remove_photo(row["photo_path"])
     return Response(status_code=204)
 
 
@@ -177,7 +166,7 @@ def admin_list_reviews() -> list[dict]:
     )
     with closing(get_conn()) as conn:
         rows = conn.execute(sql).fetchall()
-    return [dict(row) for row in rows]
+    return [{k: row[k] for k in row.keys()} for row in rows]
 
 
 @router.delete("/api/admin/reviews/{review_id}", status_code=204, summary="Delete a review")

@@ -108,3 +108,19 @@ def test_change_password(client):
 def test_change_password_needs_login(client):
     r = client.post("/api/admin/password", json={"current_password": "a", "new_password": "newpass123"})
     assert r.status_code == 401
+
+
+def test_app_stops_saving_when_free_limit_is_near(client, monkeypatch):
+    """COST RULE: past the safety limit, new data is refused (507) instead of growing the bill."""
+    from app import database
+
+    w = make_approved(client)
+    monkeypatch.setattr(database, "MAX_DB_MB", 0)
+    database.reset_size_cache()
+    r = register(client)
+    assert r.status_code == 507 and " / " in r.json()["detail"]
+    r = client.post(f"/api/workers/{w['id']}/reviews", json={"rating": 5, "device_id": "device-full-1"})
+    assert r.status_code == 507
+    # Reading and admin clean-up still work while full.
+    assert client.get("/api/workers").status_code == 200
+    assert client.delete(f"/api/admin/workers/{w['id']}", headers=ADMIN_HEADERS).status_code == 204

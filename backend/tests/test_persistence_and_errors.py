@@ -3,8 +3,11 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from app import database
 from app.main import app
 from conftest import ADMIN_HEADERS, register
+
+SQLITE_ONLY = pytest.mark.skipif(database.IS_POSTGRES, reason="checks the SQLite file directly")
 
 
 def test_data_survives_restart(db_file):
@@ -23,7 +26,9 @@ def test_data_survives_restart(db_file):
         assert c2.post(f"/api/workers/{w['id']}/reviews",
                        json={"rating": 1, "device_id": "device-persist"}).status_code == 409
 
-    # raw reconnect
+    # raw reconnect (SQLite file only)
+    if database.IS_POSTGRES:
+        return
     conn = sqlite3.connect(db_file)
     try:
         assert conn.execute("SELECT name FROM workers WHERE id = ?", (w["id"],)).fetchone()[0] == "Persistent Person"
@@ -31,6 +36,7 @@ def test_data_survives_restart(db_file):
         conn.close()
 
 
+@SQLITE_ONLY
 def test_old_schema_migration(db_file):
     conn = sqlite3.connect(db_file)
     conn.executescript(

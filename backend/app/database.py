@@ -1,4 +1,10 @@
-"""SQLite access layer for Mana Services (schema, connections, shared query helpers)."""
+"""Database layer for Mana Services: SQLite on your computer, PostgreSQL (Neon, free) online.
+
+Set DATABASE_URL (postgres://... or postgresql://...) to use Postgres; otherwise a local SQLite file
+is used. Routers always write SQLite-style "?" placeholders; the wrapper converts them for Postgres.
+Photos are stored inside the database (table worker_photos), so nothing is ever written to disk
+except the local SQLite file — Vercel's disk is read-only and wiped between requests.
+"""
 
 import hashlib
 import hmac
@@ -6,54 +12,108 @@ import os
 import secrets
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from typing import Any
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DB_PATH: str = os.environ.get("MANA_DB_PATH") or os.path.join(BACKEND_DIR, "mana.db")
-UPLOAD_DIR: str = os.environ.get("MANA_UPLOAD_DIR") or os.path.join(BACKEND_DIR, "uploads")
+# Old photos (before they moved into the database) are imported once from here.
+OLD_UPLOAD_DIR: str = os.environ.get("MANA_UPLOAD_DIR") or os.path.join(BACKEND_DIR, "uploads")
 
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS categories (
-  slug        TEXT PRIMARY KEY,
-  name_en     TEXT NOT NULL,
-  name_te     TEXT NOT NULL,
-  icon        TEXT NOT NULL,
-  sort_order  INTEGER NOT NULL
-);
+def _database_url() -> str:
+    # Vercel's Neon integration names it DATABASE_URL (or POSTGRES_URL on older setups).
+    return (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
 
-CREATE TABLE IF NOT EXISTS workers (
-  id                INTEGER PRIMARY KEY AUTOINCREMENT,
-  name              TEXT NOT NULL,
-  phone             TEXT NOT NULL UNIQUE,
-  category_slug     TEXT NOT NULL REFERENCES categories(slug),
-  village           TEXT NOT NULL,
-  experience_years  INTEGER,
-  photo_path        TEXT,
-  approval_status   TEXT NOT NULL DEFAULT 'pending'
-                    CHECK (approval_status IN ('pending','approved','rejected')),
-  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS admins (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  username       TEXT NOT NULL UNIQUE,
-  password_hash  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_workers_cat_village ON workers(category_slug, village);
 
-CREATE TABLE IF NOT EXISTS reviews (
-  id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  worker_id      INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
-  rating         INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
-  comment        TEXT NOT NULL DEFAULT '',
-  customer_name  TEXT NOT NULL DEFAULT '',
-  device_id      TEXT NOT NULL,
-  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (worker_id, device_id)
-);
-"""
+DATABASE_URL: str = _database_url()
+IS_POSTGRES: bool = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+
+if IS_POSTGRES:
+    import psycopg
+
+    IntegrityError: tuple = (sqlite3.IntegrityError, psycopg.IntegrityError)
+else:
+    psycopg = None
+    IntegrityError = (sqlite3.IntegrityError,)
+
+
+# ---------- schema ----------
+
+SQLITE_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS categories (
+      slug TEXT PRIMARY KEY, name_en TEXT NOT NULL, name_te TEXT NOT NULL,
+      icon TEXT NOT NULL, sort_order INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS workers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL UNIQUE,
+      category_slug TEXT NOT NULL REFERENCES categories(slug),
+      village TEXT NOT NULL,
+      experience_years INTEGER,
+      photo_version TEXT,
+      approval_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (approval_status IN ('pending','approved','rejected')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')))""",
+    """CREATE TABLE IF NOT EXISTS admins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_workers_cat_village ON workers(category_slug, village)",
+    """CREATE TABLE IF NOT EXISTS reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      worker_id INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+      comment TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      device_id TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (worker_id, device_id))""",
+    """CREATE TABLE IF NOT EXISTS worker_photos (
+      worker_id INTEGER PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
+      content_type TEXT NOT NULL,
+      data BLOB NOT NULL,
+      updated_at TEXT NOT NULL)""",
+]
+
+_PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')"
+POSTGRES_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS categories (
+      slug TEXT PRIMARY KEY, name_en TEXT NOT NULL, name_te TEXT NOT NULL,
+      icon TEXT NOT NULL, sort_order INTEGER NOT NULL)""",
+    f"""CREATE TABLE IF NOT EXISTS workers (
+      id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL UNIQUE,
+      category_slug TEXT NOT NULL REFERENCES categories(slug),
+      village TEXT NOT NULL,
+      experience_years INTEGER,
+      photo_version TEXT,
+      approval_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (approval_status IN ('pending','approved','rejected')),
+      created_at TEXT NOT NULL DEFAULT {_PG_NOW})""",
+    """CREATE TABLE IF NOT EXISTS admins (
+      id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_workers_cat_village ON workers(category_slug, village)",
+    f"""CREATE TABLE IF NOT EXISTS reviews (
+      id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+      worker_id BIGINT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+      comment TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      device_id TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT {_PG_NOW},
+      UNIQUE (worker_id, device_id))""",
+    "CREATE INDEX IF NOT EXISTS idx_reviews_worker ON reviews(worker_id)",
+    """CREATE TABLE IF NOT EXISTS worker_photos (
+      worker_id BIGINT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
+      content_type TEXT NOT NULL,
+      data BYTEA NOT NULL,
+      updated_at TEXT NOT NULL)""",
+]
 
 # (slug, name_en, name_te, icon, sort_order)
 CATEGORIES: list[tuple[str, str, str, str, int]] = [
@@ -70,34 +130,108 @@ CATEGORIES: list[tuple[str, str, str, str, int]] = [
     ("other", "Other Services", "ఇతర సేవలు", "🛠️", 11),
 ]
 
-# Callers append: " WHERE w.approval_status = 'approved' ... GROUP BY w.id ORDER BY ..."
+# Ratings come from a grouped subquery, so callers just add " WHERE ... ORDER BY ...".
 WORKER_SELECT: str = (
-    "SELECT w.*, c.name_en, c.name_te, c.icon, "
-    "ROUND(COALESCE(AVG(r.rating), 0), 1) AS avg_rating, "
-    "COUNT(r.id) AS review_count "
+    "SELECT w.id, w.name, w.phone, w.category_slug, w.village, w.experience_years, "
+    "w.photo_version, w.approval_status, w.created_at, "
+    "c.name_en, c.name_te, c.icon, "
+    "ROUND(COALESCE(rs.avg_rating, 0), 1) AS avg_rating, "
+    "COALESCE(rs.review_count, 0) AS review_count "
     "FROM workers w "
     "JOIN categories c ON c.slug = w.category_slug "
-    "LEFT JOIN reviews r ON r.worker_id = w.id"
+    "LEFT JOIN (SELECT worker_id, AVG(rating) AS avg_rating, COUNT(*) AS review_count "
+    "FROM reviews GROUP BY worker_id) rs ON rs.worker_id = w.id"
 )
 
 
-def get_conn() -> sqlite3.Connection:
-    """Open a new connection. The caller must close it."""
+# ---------- connections ----------
+
+class Row:
+    """A result row usable as row["column"] and row[0] (same as sqlite3.Row)."""
+
+    __slots__ = ("_names", "_values")
+
+    def __init__(self, names: list[str], values: tuple):
+        self._names = names
+        self._values = values
+
+    def __getitem__(self, key: int | str) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return self._values[self._names.index(key)]
+
+    def keys(self) -> list[str]:
+        return list(self._names)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+def _pg_row_factory(cursor: Any):
+    names = [col.name for col in (cursor.description or [])]
+    return lambda values: Row(names, values)
+
+
+def _to_postgres(sql: str) -> str:
+    # Our SQL never has "?" or "%" inside string literals, so a plain replace is safe.
+    return sql.replace("%", "%%").replace("?", "%s")
+
+
+class Connection:
+    """Same small interface for SQLite and Postgres: execute / executemany / commit / rollback / close."""
+
+    def __init__(self, raw: Any):
+        self.raw = raw
+
+    def execute(self, sql: str, params: tuple | list = ()) -> Any:
+        if IS_POSTGRES:
+            cur = self.raw.cursor(row_factory=_pg_row_factory)
+            cur.execute(_to_postgres(sql), tuple(params))
+            return cur
+        return self.raw.execute(sql, tuple(params))
+
+    def executemany(self, sql: str, rows: list) -> None:
+        if IS_POSTGRES:
+            with self.raw.cursor() as cur:
+                cur.executemany(_to_postgres(sql), rows)
+        else:
+            self.raw.executemany(sql, rows)
+
+    def commit(self) -> None:
+        self.raw.commit()
+
+    def rollback(self) -> None:
+        self.raw.rollback()
+
+    def close(self) -> None:
+        self.raw.close()
+
+
+def get_conn() -> Connection:
+    """Open a new connection. The caller must close it (use contextlib.closing)."""
+    if IS_POSTGRES:
+        # prepare_threshold=None: works with Neon's connection pooler (PgBouncer).
+        raw = psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=15)
+        return Connection(raw)
     # timeout: wait (instead of failing) when another request is writing at the same moment.
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    raw = sqlite3.connect(DB_PATH, timeout=15)
+    raw.row_factory = sqlite3.Row
+    raw.execute("PRAGMA foreign_keys = ON")
+    return Connection(raw)
 
 
-def _migrate_old_workers(conn: sqlite3.Connection) -> None:
-    """Old schema had workers.is_active. Dev data only, so drop and recreate."""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(workers)")}
-    if "is_active" in cols and "approval_status" not in cols:
-        conn.execute("DROP TABLE IF EXISTS reviews")
-        conn.execute("DROP TABLE IF EXISTS workers")
-        conn.commit()
+def now_text() -> str:
+    """Current UTC time as 'YYYY-MM-DD HH:MM:SS' (same format in SQLite and Postgres)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
+
+def like_contains(text: str) -> str:
+    """Lower-cased LIKE pattern that matches text anywhere; escapes % _ and \\ (use ESCAPE '\\')."""
+    escaped = text.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+# ---------- passwords ----------
 
 PBKDF2_ITERATIONS = 200_000
 
@@ -123,8 +257,8 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(digest.hex(), hash_hex)
 
 
-def ensure_default_admin(conn: sqlite3.Connection) -> None:
-    """Create the default admin account if there are no admins yet."""
+def ensure_default_admin(conn: Connection) -> None:
+    """Create the first admin account if there are no admins yet."""
     if conn.execute("SELECT COUNT(*) FROM admins").fetchone()[0]:
         return
     username = os.environ.get("MANA_ADMIN_USERNAME") or "admin"
@@ -136,13 +270,68 @@ def ensure_default_admin(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# ---------- setup / migration ----------
+
+def _sqlite_columns(conn: Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _migrate_sqlite(conn: Connection) -> None:
+    """Bring an older local SQLite file up to date without losing workers or reviews."""
+    cols = _sqlite_columns(conn, "workers")
+    if "is_active" in cols and "approval_status" not in cols:
+        # Very old test schema: dev data only, recreate.
+        conn.execute("DROP TABLE IF EXISTS reviews")
+        conn.execute("DROP TABLE IF EXISTS workers")
+        conn.commit()
+        return
+    if cols and "photo_version" not in cols:
+        conn.execute("ALTER TABLE workers ADD COLUMN photo_version TEXT")
+        conn.commit()
+
+
+def _import_old_photo_files(conn: Connection) -> None:
+    """Photos used to be files in backend/uploads; copy them into worker_photos once."""
+    if "photo_path" not in _sqlite_columns(conn, "workers"):
+        return
+    rows = conn.execute(
+        "SELECT id, photo_path FROM workers WHERE photo_path IS NOT NULL AND photo_version IS NULL"
+    ).fetchall()
+    types = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+    for row in rows:
+        file_name = os.path.basename(row["photo_path"])
+        path = os.path.join(OLD_UPLOAD_DIR, file_name)
+        content_type = types.get(file_name.rsplit(".", 1)[-1].lower())
+        if content_type and os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read()
+            conn.execute(
+                "INSERT OR REPLACE INTO worker_photos (worker_id, content_type, data, updated_at) VALUES (?, ?, ?, ?)",
+                (row["id"], content_type, data, now_text()),
+            )
+            conn.execute("UPDATE workers SET photo_version = ? WHERE id = ?", (secrets.token_hex(4), row["id"]))
+        conn.execute("UPDATE workers SET photo_path = NULL WHERE id = ?", (row["id"],))
+    conn.commit()
+
+
+def seed_enabled() -> bool:
+    """Sample (fake) workers are added only when MANA_SEED_SAMPLE is "1". Default: off everywhere,
+    so real users never see fake workers. Set MANA_SEED_SAMPLE=1 only for a demo on your own computer."""
+    return os.environ.get("MANA_SEED_SAMPLE", "0").strip() == "1"
+
+
 def init_db() -> None:
-    """Create tables, upsert categories and add sample data. Safe to call many times."""
+    """Create tables, upsert categories, first admin and (optionally) sample data. Safe to run many times."""
     from app.seed import seed_if_empty
 
     with closing(get_conn()) as conn:
-        _migrate_old_workers(conn)
-        conn.executescript(SCHEMA_SQL)
+        if not IS_POSTGRES:
+            _migrate_sqlite(conn)
+        for statement in POSTGRES_SCHEMA if IS_POSTGRES else SQLITE_SCHEMA:
+            conn.execute(statement)
+        conn.commit()
+        if not IS_POSTGRES:
+            _import_old_photo_files(conn)
         conn.executemany(
             "INSERT INTO categories (slug, name_en, name_te, icon, sort_order) "
             "VALUES (?, ?, ?, ?, ?) "
@@ -153,16 +342,70 @@ def init_db() -> None:
         )
         conn.commit()
         ensure_default_admin(conn)
-        conn.commit()
-        seed_if_empty(conn)
+        if seed_enabled():
+            seed_if_empty(conn)
         conn.commit()
 
 
-def row_to_worker(row: sqlite3.Row) -> dict[str, Any]:
+_ready = False
+
+
+def ensure_ready() -> None:
+    """Run init_db once per server process (serverless platforms may skip the startup hook)."""
+    global _ready
+    if not _ready:
+        init_db()
+        _ready = True
+
+
+def reset_ready() -> None:
+    """Forget that init_db ran (tests switch databases)."""
+    global _ready
+    _ready = False
+
+
+# ---------- free-limit guard (COST RULE: never go past the free plan) ----------
+
+# Neon Free allows 0.5 GB. The app itself stops taking new registrations, photos and reviews
+# at MANA_MAX_DB_MB (default 400 MB), long before the provider's limit — no permission asked.
+MAX_DB_MB = int(os.environ.get("MANA_MAX_DB_MB") or 400)
+STORAGE_FULL_MESSAGE = (
+    "Sorry, the app is full right now and cannot save new details. Please try again later / "
+    "క్షమించండి, యాప్ ఇప్పుడు నిండిపోయింది. కొత్త వివరాలు సేవ్ చేయలేము. తర్వాత ప్రయత్నించండి"
+)
+_size_cache: dict[str, float] = {"checked_at": 0.0, "mb": 0.0}
+
+
+def database_size_mb(conn: Connection) -> float:
+    if IS_POSTGRES:
+        size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+    else:
+        size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+    return float(size) / (1024 * 1024)
+
+
+def storage_full(conn: Connection) -> bool:
+    """True when the database is at the app's own safety limit (checked at most every 5 minutes)."""
+    import time
+
+    now = time.time()
+    if now - _size_cache["checked_at"] > 300:
+        _size_cache["mb"] = database_size_mb(conn)
+        _size_cache["checked_at"] = now
+    return _size_cache["mb"] >= MAX_DB_MB
+
+
+def reset_size_cache() -> None:
+    _size_cache["checked_at"] = 0.0
+
+
+# ---------- helpers for routers ----------
+
+def row_to_worker(row: Any) -> dict[str, Any]:
     """Convert a WORKER_SELECT row into the Worker JSON object."""
-    photo_path = row["photo_path"]
+    version = row["photo_version"]
     return {
-        "id": row["id"],
+        "id": int(row["id"]),
         "name": row["name"],
         "phone": row["phone"],
         "category_slug": row["category_slug"],
@@ -171,15 +414,15 @@ def row_to_worker(row: sqlite3.Row) -> dict[str, Any]:
         "category_icon": row["icon"],
         "village": row["village"],
         "experience_years": row["experience_years"],
-        "photo_url": f"/uploads/{photo_path}" if photo_path else None,
-        "avg_rating": float(row["avg_rating"] or 0),
+        "photo_url": f"/api/workers/{row['id']}/photo?v={version}" if version else None,
+        "avg_rating": round(float(row["avg_rating"] or 0), 1),
         "review_count": int(row["review_count"] or 0),
         "approval_status": row["approval_status"],
         "created_at": row["created_at"],
     }
 
 
-# Largest id SQLite can store; bigger numbers in a URL would crash the query.
+# Largest id the database can store; bigger numbers in a URL would crash the query.
 MAX_ID = 2**63 - 1
 
 

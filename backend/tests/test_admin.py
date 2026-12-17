@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 
 from app import database
-from conftest import ADMIN_HEADERS, JPG_BYTES, UPLOAD_DIR, basic, make_approved, register
+from conftest import ADMIN_HEADERS, JPG_BYTES, basic, make_approved, register
 
 H = ADMIN_HEADERS
 
@@ -187,16 +187,15 @@ def test_empty_patch_returns_worker(client):
 def test_delete_worker_removes_photo_and_reviews(client):
     w = register(client, files={"photo": ("me.jpg", JPG_BYTES, "image/jpeg")}).json()
     patch(client, w["id"], {"approval_status": "approved"})
-    fname = w["photo_url"].rsplit("/", 1)[1]
-    photo = os.path.join(UPLOAD_DIR, fname)
-    assert os.path.exists(photo)
+    photo = w["photo_url"]
+    assert client.get(photo).status_code == 200
     for i in range(2):
         assert client.post(f"/api/workers/{w['id']}/reviews",
                            json={"rating": 4, "device_id": f"device-del-{i}"}).status_code == 201
 
     r = client.delete(f"/api/admin/workers/{w['id']}", headers=H)
     assert r.status_code == 204 and r.content == b""
-    assert not os.path.exists(photo)
+    assert client.get(photo).status_code == 404
     assert client.get(f"/api/workers/{w['id']}").status_code == 404
     with closing(database.get_conn()) as conn:
         n = conn.execute("SELECT COUNT(*) FROM reviews WHERE worker_id = ?", (w["id"],)).fetchone()[0]
@@ -230,10 +229,9 @@ def test_admin_reviews_list_and_delete(client):
                        json={"rating": 5, "device_id": "device-adm-1"}).status_code == 201
 
 
-def test_custom_admin_env(tmp_path, monkeypatch):
+def test_custom_admin_env(db_file, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
-    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "custom.db"))
     monkeypatch.setenv("MANA_ADMIN_USERNAME", "boss")
     monkeypatch.setenv("MANA_ADMIN_PASSWORD", "s3cret!")
     with TestClient(app) as c:

@@ -5,7 +5,7 @@ import { createWorker, getCategories, getVillages } from '../api.js'
 import LoadError from '../components/LoadError.jsx'
 import './RegisterPage.css'
 
-const MAX_PHOTO_BYTES = 5 * 1024 * 1024
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024 // same limit as the server
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 // Same friendly messages the server uses (PLAN §5).
@@ -18,7 +18,7 @@ const MSG = {
   experience:
     'Experience must be a number of years from 0 to 60 / అనుభవం 0 నుండి 60 సంవత్సరాల మధ్య సంఖ్యగా ఉండాలి',
   photoType: 'Photo must be a JPG, PNG or WEBP picture / ఫోటో JPG, PNG లేదా WEBP చిత్రంగా ఉండాలి',
-  photoSize: 'Photo is too big. Please use a photo under 5 MB / ఫోటో చాలా పెద్దది. 5 MB లోపు ఫోటో వాడండి',
+  photoSize: 'Photo is too big. Please use a photo under 2 MB / ఫోటో చాలా పెద్దది. 2 MB లోపు ఫోటో వాడండి',
 }
 
 const EMPTY_FORM = { name: '', phone: '', category_slug: '', village: '', experience_years: '' }

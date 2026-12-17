@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from conftest import JPG_BYTES, PNG_BYTES, UPLOAD_DIR, approve, make_approved, register
+from conftest import JPG_BYTES, PNG_BYTES, approve, make_approved, register
 
 
 def public_ids(client, **params):
@@ -91,11 +91,18 @@ def test_register_photo_ok_and_served(client, ext, data, ctype):
     r = register(client, files={"photo": (f"me.{ext}", data, ctype)})
     assert r.status_code == 201, r.text
     url = r.json()["photo_url"]
-    assert url.startswith("/uploads/") and url.endswith(f".{ext}")
-    fname = url.rsplit("/", 1)[1]
-    assert os.path.exists(os.path.join(UPLOAD_DIR, fname))
+    assert url.startswith(f"/api/workers/{r.json()['id']}/photo?v=")
     got = client.get(url)
     assert got.status_code == 200 and got.content == data
+    assert got.headers["content-type"] == ctype
+    assert "immutable" in got.headers["cache-control"]
+
+
+def test_photo_of_worker_without_photo_is_404(client):
+    w = register(client).json()
+    assert w["photo_url"] is None
+    assert client.get(f"/api/workers/{w['id']}/photo").status_code == 404
+    assert client.get("/api/workers/999999/photo").status_code == 404
 
 
 def test_register_photo_bad_type(client):
@@ -110,12 +117,11 @@ def test_register_photo_fake_extension_rejected(client):
 
 
 def test_register_photo_oversize(client):
-    big = JPG_BYTES + b"\x00" * (5 * 1024 * 1024)
-    files_before = set(os.listdir(UPLOAD_DIR))
+    big = JPG_BYTES + b"\x00" * (2 * 1024 * 1024)
     r = register(client, files={"photo": ("big.jpg", big, "image/jpeg")})
     assert r.status_code == 400
-    assert "5 MB" in r.json()["detail"]
-    assert set(os.listdir(UPLOAD_DIR)) == files_before
+    assert "2 MB" in r.json()["detail"]
+    assert _photo_count() == 0
 
 
 def test_register_empty_photo_part_ok(client):
@@ -125,17 +131,24 @@ def test_register_empty_photo_part_ok(client):
 
 
 def test_register_bad_input_does_not_save_photo(client):
-    files_before = set(os.listdir(UPLOAD_DIR))
     r = register(client, phone="123", files={"photo": ("me.jpg", JPG_BYTES, "image/jpeg")})
     assert r.status_code == 400
-    assert set(os.listdir(UPLOAD_DIR)) == files_before
+    assert _photo_count() == 0
 
 
 def test_duplicate_phone_does_not_save_photo(client):
-    files_before = set(os.listdir(UPLOAD_DIR))
     r = register(client, phone="9000000001", files={"photo": ("me.jpg", JPG_BYTES, "image/jpeg")})
     assert r.status_code == 409
-    assert set(os.listdir(UPLOAD_DIR)) == files_before
+    assert _photo_count() == 0
+
+
+def _photo_count() -> int:
+    from contextlib import closing
+
+    from app.database import get_conn
+
+    with closing(get_conn()) as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM worker_photos").fetchone()[0])
 
 
 # ---------- phone validation ----------

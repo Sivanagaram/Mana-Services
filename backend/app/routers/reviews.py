@@ -4,14 +4,21 @@ GET  /api/workers/{worker_id}/reviews  -> newest first
 POST /api/workers/{worker_id}/reviews  -> 201 review (one per device per worker)
 """
 import re
-import sqlite3
 from contextlib import closing
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path
 from pydantic import BaseModel, Field
 
-from app.database import MAX_ID, clean_text, get_conn
+from app.database import (
+    MAX_ID,
+    STORAGE_FULL_MESSAGE,
+    IntegrityError,
+    clean_text,
+    get_conn,
+    now_text,
+    storage_full,
+)
 
 router = APIRouter(tags=["Reviews"])
 
@@ -50,7 +57,7 @@ def _parse_rating(value: Any) -> int:
     return value
 
 
-def _ensure_approved_worker(conn: sqlite3.Connection, worker_id: int) -> None:
+def _ensure_approved_worker(conn: Any, worker_id: int) -> None:
     row = conn.execute(
         "SELECT 1 FROM workers WHERE id = ? AND approval_status = 'approved'", (worker_id,)
     ).fetchone()
@@ -58,9 +65,9 @@ def _ensure_approved_worker(conn: sqlite3.Connection, worker_id: int) -> None:
         raise HTTPException(status_code=404, detail=MSG_NO_WORKER)
 
 
-def _row_to_review(row: sqlite3.Row) -> dict:
+def _row_to_review(row: Any) -> dict:
     return {
-        "id": row["id"],
+        "id": int(row["id"]),
         "rating": row["rating"],
         "comment": row["comment"],
         "customer_name": row["customer_name"],
@@ -105,16 +112,16 @@ def create_review(body: ReviewIn, worker_id: int = Path(ge=1, le=MAX_ID)) -> dic
 
     with closing(get_conn()) as conn:
         _ensure_approved_worker(conn, worker_id)
+        if storage_full(conn):
+            raise HTTPException(status_code=507, detail=STORAGE_FULL_MESSAGE)
         try:
-            cur = conn.execute(
-                "INSERT INTO reviews (worker_id, rating, comment, customer_name, device_id) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (worker_id, rating, comment, customer_name, device_id),
-            )
+            row = conn.execute(
+                "INSERT INTO reviews (worker_id, rating, comment, customer_name, device_id, created_at) "
+                f"VALUES (?, ?, ?, ?, ?, ?) RETURNING {REVIEW_COLUMNS}",
+                (worker_id, rating, comment, customer_name, device_id, now_text()),
+            ).fetchone()
             conn.commit()
-        except sqlite3.IntegrityError:
+        except IntegrityError:
+            conn.rollback()
             raise HTTPException(status_code=409, detail=MSG_DUPLICATE)
-        row = conn.execute(
-            f"SELECT {REVIEW_COLUMNS} FROM reviews WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
     return _row_to_review(row)

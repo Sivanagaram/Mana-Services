@@ -1,6 +1,6 @@
-"""Sample data so the app is not empty on first run."""
+"""Sample data so the app is not empty on first run (local only; off online by default)."""
 
-import sqlite3
+from typing import Any
 
 # (name, phone, category_slug, village, experience_years or None, approval_status)
 SEED_WORKERS: list[tuple[str, str, str, str, int | None, str]] = [
@@ -70,7 +70,7 @@ SEED_REVIEWS: list[tuple[int, int, str, str]] = [
 ]
 
 
-def seed_if_empty(conn: sqlite3.Connection) -> None:
+def seed_if_empty(conn: Any) -> None:
     """Insert sample workers and reviews only when the workers table is empty."""
     count = conn.execute("SELECT COUNT(*) FROM workers").fetchone()[0]
     if count:
@@ -81,10 +81,10 @@ def seed_if_empty(conn: sqlite3.Connection) -> None:
         cur = conn.execute(
             "INSERT INTO workers "
             "(name, phone, category_slug, village, experience_years, approval_status) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
             (name, phone, category_slug, village, experience, status),
         )
-        worker_ids.append(int(cur.lastrowid))
+        worker_ids.append(int(cur.fetchone()[0]))
 
     for n, (worker_index, rating, comment, customer_name) in enumerate(SEED_REVIEWS, start=1):
         conn.execute(

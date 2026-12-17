@@ -9,7 +9,7 @@ EXPECTED_TE = {
 
 
 def test_health(client):
-    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/api/health").json()["status"] == "ok"
 
 
 def test_categories_eleven_with_telugu(client):
@@ -46,7 +46,7 @@ def test_seed_data_shape(client):
         statuses = dict(conn.execute(
             "SELECT approval_status, COUNT(*) FROM workers GROUP BY approval_status").fetchall())
         n_reviews = conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
-        fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+        fk = 1 if database.IS_POSTGRES else conn.execute("PRAGMA foreign_keys").fetchone()[0]  # Postgres always enforces
     assert statuses.get("approved", 0) >= 15 and statuses.get("pending", 0) >= 2
     assert n_reviews >= 20
     assert fk == 1

@@ -1,5 +1,8 @@
 """Shared fixtures. Env vars are set BEFORE any app module is imported,
-because app/database.py reads MANA_DB_PATH / MANA_UPLOAD_DIR at import time."""
+because app/database.py reads its settings at import time.
+
+Runs on SQLite by default. To run the same tests on Postgres, set
+MANA_TEST_DATABASE_URL=postgresql://... (ALL TABLES IN THAT DATABASE ARE DROPPED for each test)."""
 import base64
 import os
 import shutil
@@ -9,6 +12,13 @@ import tempfile
 _SESSION_DIR = tempfile.mkdtemp(prefix="mana_tests_")
 os.environ["MANA_DB_PATH"] = os.path.join(_SESSION_DIR, "session.db")
 os.environ["MANA_UPLOAD_DIR"] = os.path.join(_SESSION_DIR, "uploads")
+os.environ["MANA_SEED_SAMPLE"] = "1"
+_TEST_PG = os.environ.get("MANA_TEST_DATABASE_URL", "").strip()
+os.environ.pop("POSTGRES_URL", None)
+if _TEST_PG:
+    os.environ["DATABASE_URL"] = _TEST_PG
+else:
+    os.environ.pop("DATABASE_URL", None)
 os.environ.pop("MANA_ADMIN_USERNAME", None)
 os.environ.pop("MANA_ADMIN_PASSWORD", None)
 
@@ -20,7 +30,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import database  # noqa: E402
 from app.main import app  # noqa: E402
 
-UPLOAD_DIR = database.UPLOAD_DIR
 ADMIN = ("admin", "admin123")
 
 # Minimal valid image headers (the API sniffs magic bytes).
@@ -46,11 +55,23 @@ def _reset_login_limits():
     reset_login_limits()
 
 
+def _drop_all_postgres_tables() -> None:
+    from contextlib import closing
+
+    with closing(database.get_conn()) as conn:
+        conn.execute("DROP TABLE IF EXISTS worker_photos, reviews, workers, admins, categories CASCADE")
+        conn.commit()
+
+
 @pytest.fixture
 def db_file(tmp_path, monkeypatch):
-    """Fresh SQLite file per test (get_conn reads database.DB_PATH at call time)."""
+    """Fresh empty database per test (SQLite file, or an emptied Postgres database)."""
     path = str(tmp_path / "test.db")
     monkeypatch.setattr(database, "DB_PATH", path)
+    if database.IS_POSTGRES:
+        _drop_all_postgres_tables()
+    database.reset_ready()
+    database.reset_size_cache()
     return path
 
 

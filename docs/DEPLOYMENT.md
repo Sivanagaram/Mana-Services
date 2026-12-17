@@ -1,9 +1,20 @@
 # Deploying Mana Services for free
 
-> **Status: PLANNED, NOT BUILT YET.** The code changes this guide needs (Postgres support via
-> `DATABASE_URL`, photos stored in the database, `scripts/smoke_test.py`) are designed in
-> [PLAN.md §9](PLAN.md) but not implemented. Today the app runs **locally only** (SQLite).
-> Don't follow these steps until that work is done.
+> **Status: LIVE (Dec 2026).** App: https://mana-services.vercel.app · API: https://mana-services-api.vercel.app
+>
+> How it was set up (Vercel team "Let's Do It", Hobby plan):
+> - Vercel project **mana-services-api**: root folder `backend`, FastAPI detected, entry `backend/index.py`.
+> - Vercel project **mana-services**: root folder `frontend`, Vite.
+> - Database: **Neon Free** (`free_v3`, Singapore `sin1`) added through Vercel → Integrations, which sets `DATABASE_URL` itself.
+> - Both projects are connected to GitHub `Sivanagaram/Mana-Services`: every push to `main` redeploys.
+> - Settings (Vercel → project → Settings → Environment Variables):
+>   API: `MANA_SEED_SAMPLE=0`, `MANA_ADMIN_USERNAME`, `MANA_ADMIN_PASSWORD`, `MANA_CORS_ORIGINS=https://mana-services.vercel.app`,
+>   `MANA_CORS_ORIGIN_REGEX`, `MANA_MAX_DB_MB=400`. Site: `VITE_API_BASE_URL=https://mana-services-api.vercel.app`.
+> - The first admin is created from `MANA_ADMIN_*` only when the database has no admin; after that change the
+>   password in the app (Admin → 🔑 Password).
+> - **Cost rules:** [COST_RULES.md](COST_RULES.md). Never add a card; at free limits the app stops instead of paying.
+>
+> The manual steps below are kept for setting it up again from scratch.
 
 Everything here uses **free plans only**. No credit card is needed, and nothing in the app
 calls a paid API, AI model, SMS service or payment service.
