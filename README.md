@@ -1,4 +1,5 @@
 # Mana Services / మన సేవలు
+https://mana-services.vercel.app/
 
 A simple local home-services directory. Customers pick a service, pick their village,
 and press **Call Now** to phone a worker. Workers register with a short form.
